@@ -1,0 +1,225 @@
+#include "ap_int.h"
+#include "hls_stream.h"
+
+/*Tile size
+ * T=16 means each tile is 16×16 floats = 1KB of BRAM per tile.
+ * Three tiles (a_tile, b_tile, c_tile) = 3KB total BRAM.
+ * XC7Z020 has ~600KB BRAM so this is well within budget.
+ * Reuse factor = T = 16 — each DDR read is reused 16 times before eviction.
+*/
+#define MAX_N  512
+
+#define TILE        4   // compute sub-tile — controls unrolled MAC count (DSP budget, unchanged)
+#define FETCH_TILE  16    // DDR fetch tile — controls how much data comes per round-trip
+                          // FETCH_TILE must be a multiple of TILE; N must be a multiple of FETCH_TILE
+
+/*Transpose B into B_T
+ * Reads B row by row (sequential, burst-friendly via ACP).
+ * Writes B_T column by column (strided writes via HP0).
+ * After this, B_T[j][k] = B[k][j] — column j of B is now row j of B_T.
+ * This makes B_T access sequential in the matmul kernel.
+*/
+#define T_TILE 16   // tune independently of matmul's TILE
+
+void transpose(float *B, float *B_T, int N) {
+    #pragma HLS INLINE off
+
+    float tile_buf[T_TILE][T_TILE];
+
+    for (int ti = 0; ti < N; ti += T_TILE) {
+        for (int tj = 0; tj < N; tj += T_TILE) {
+
+            /* Load — burst read T_TILE contiguous elements per row of B.
+             * i is the outer (row) index, j is the fast/inner index —
+             * matches B's natural row-major layout. */
+            for (int i = 0; i < T_TILE; i++) {
+                for (int j = 0; j < T_TILE; j++) {
+                    #pragma HLS PIPELINE II=1
+                    tile_buf[i][j] = B[(ti + i) * N + (tj + j)];
+                }
+            }
+
+            /* Store — burst write T_TILE contiguous elements per row of B_T.
+             * j is now the outer (row) index into B_T, i is the fast/inner
+             * index — this is the transpose, but written out so the DDR
+             * write address is still sequential within each row. */
+            for (int j = 0; j < T_TILE; j++) {
+                for (int i = 0; i < T_TILE; i++) {
+                    #pragma HLS PIPELINE II=1
+                    B_T[(tj + j) * N + (ti + i)] = tile_buf[i][j];
+                }
+            }
+        }
+    }
+}
+
+
+/*Tiled matrix multiply
+ * Computes C = A × B_T (where B_T is the transpose of B).
+ *
+ * Three levels of loops:
+ *   Outer (ti, tj):  iterate over 16×16 tiles of the output matrix C
+ *   Middle (tk):     iterate over 16×16 tiles along the k dimension
+ *                    (accumulation direction)
+ *   Inner (i,j,k):   compute within a tile entirely from BRAM
+ *
+ * DDR is only accessed in the tile load and tile write loops.
+ * All multiply-accumulate operations read from BRAM (a_tile, b_tile).
+*/
+
+
+/* Ping-pong buffer layout: two physical copies of the A/B tiles (_0 and _1).
+ * While compute_tile() consumes one copy, load_tiles() fills the other, so
+ * DDR latency is hidden behind the MAC work. Copies are separate named arrays
+ * (not a [2] dimension) so HLS sees no false dependency between the load and
+ * the compute and can schedule the two calls concurrently. */
+
+static void load_tiles(float *A, float *B_T,
+                       float a_tile[FETCH_TILE][FETCH_TILE],
+                       float b_tile[FETCH_TILE][FETCH_TILE],
+                       int ti, int tj, int tk, int N, bool en) {
+    #pragma HLS INLINE off
+    if (!en) return;   // last k-tile: nothing left to prefetch
+    for (int i = 0; i < FETCH_TILE; i++)
+        for (int k = 0; k < FETCH_TILE; k++) {
+            #pragma HLS PIPELINE II=1
+            a_tile[i][k] = A[(ti + i) * N + (tk + k)];
+        }
+
+    for (int j = 0; j < FETCH_TILE; j++)
+        for (int k = 0; k < FETCH_TILE; k++) {
+            #pragma HLS PIPELINE II=1
+            b_tile[j][k] = B_T[(tj + j) * N + (tk + k)];
+        }
+}
+
+static void compute_tile(float a_tile[FETCH_TILE][FETCH_TILE],
+                         float b_tile[FETCH_TILE][FETCH_TILE],
+                         float c_tile[FETCH_TILE][FETCH_TILE]) {
+    #pragma HLS INLINE off
+    for (int si = 0; si < FETCH_TILE; si += TILE) {
+        for (int sj = 0; sj < FETCH_TILE; sj += TILE) {
+            for (int sk = 0; sk < FETCH_TILE; sk += TILE) {
+                #pragma HLS LOOP_FLATTEN off
+                for (int i = 0; i < TILE; i++) {
+                    #pragma HLS PIPELINE II=1
+                    for (int j = 0; j < TILE; j++) {
+                        #pragma HLS UNROLL
+                        float sum = 0.0f;
+                        for (int k = 0; k < TILE; k++) {
+                            #pragma HLS UNROLL
+                            sum += a_tile[si + i][sk + k] * b_tile[sj + j][sk + k];
+                        }
+                        c_tile[si + i][sj + j] += sum;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/* One ping-pong step: prefetch into the *_ld buffers while computing from the
+ * *_cp buffers. DATAFLOW makes the two calls run concurrently; each array is
+ * touched by exactly one of them, so there is no channel between them. */
+static void tile_step(float *A, float *B_T,
+                      float a_ld[FETCH_TILE][FETCH_TILE], float b_ld[FETCH_TILE][FETCH_TILE],
+                      float a_cp[FETCH_TILE][FETCH_TILE], float b_cp[FETCH_TILE][FETCH_TILE],
+                      float c_tile[FETCH_TILE][FETCH_TILE],
+                      int ti, int tj, int tk_next, int N, bool do_load) {
+    #pragma HLS INLINE off
+    #pragma HLS DATAFLOW
+    load_tiles(A, B_T, a_ld, b_ld, ti, tj, tk_next, N, do_load);
+    compute_tile(a_cp, b_cp, c_tile);
+}
+
+void matmul_tiled(float *A, float *B_T, float *C, int N) {
+    #pragma HLS INLINE off
+
+    float a_tile_0[FETCH_TILE][FETCH_TILE];
+    float a_tile_1[FETCH_TILE][FETCH_TILE];
+    float b_tile_0[FETCH_TILE][FETCH_TILE];
+    float b_tile_1[FETCH_TILE][FETCH_TILE];
+    float c_tile[FETCH_TILE][FETCH_TILE];
+
+    #pragma HLS ARRAY_PARTITION variable=a_tile_0 complete dim=2
+    #pragma HLS ARRAY_PARTITION variable=a_tile_1 complete dim=2
+    #pragma HLS ARRAY_PARTITION variable=b_tile_0 complete dim=2
+    #pragma HLS ARRAY_PARTITION variable=b_tile_1 complete dim=2
+    #pragma HLS ARRAY_PARTITION variable=c_tile   complete dim=2
+
+    const int nk = N / FETCH_TILE;
+
+    for (int ti = 0; ti < N; ti += FETCH_TILE) {
+        for (int tj = 0; tj < N; tj += FETCH_TILE) {
+
+            for (int i = 0; i < FETCH_TILE; i++)
+                for (int j = 0; j < FETCH_TILE; j++) {
+                    #pragma HLS PIPELINE II=1
+                    c_tile[i][j] = 0.0f;
+                }
+
+            // Prologue: fetch k-tile 0 into buffer 0.
+            load_tiles(A, B_T, a_tile_0, b_tile_0, ti, tj, 0, N, true);
+
+            // Steady state: prefetch k-tile t+1 into the idle buffer while
+            // computing k-tile t from the other one. Even t -> buffer 0,
+            // odd t -> buffer 1.
+            for (int t = 0; t < nk; t++) {
+                const int next = (t + 1) * FETCH_TILE;
+                const bool more = (t + 1 < nk);
+                if ((t & 1) == 0)
+                    tile_step(A, B_T, a_tile_1, b_tile_1, a_tile_0, b_tile_0,
+                              c_tile, ti, tj, next, N, more);
+                else
+                    tile_step(A, B_T, a_tile_0, b_tile_0, a_tile_1, b_tile_1,
+                              c_tile, ti, tj, next, N, more);
+            } // end tk
+
+            for (int i = 0; i < FETCH_TILE; i++)
+                for (int j = 0; j < FETCH_TILE; j++) {
+                    #pragma HLS PIPELINE II=1
+                    C[(ti + i) * N + (tj + j)] = c_tile[i][j];
+                }
+        }
+    }
+}
+
+/* Top-level function — HLS synthesis entry point
+ *
+ * Ports:
+ *   A    — input matrix A,        read via ACP (coherent, SCU snooping)
+ *   B    — input matrix B,        read via ACP (coherent)
+ *   B_T  — scratch buffer for B', written by transpose, read by matmul
+ *   C    — output matrix C,       written via HP0 (non-coherent, bulk)
+ *   N    — matrix dimension,      written by ARM via AXI-Lite
+ *
+ * AXI bundle assignment:
+ *   ACP bundle: A, B, B_T — all reads use coherent ACP path
+ *   HP0 bundle: C          — bulk write uses high-bandwidth HP0 path
+ *
+ * Execution sequence:
+ *   1. transpose(B -> B_T)         converts column access to row access
+ *   2. matmul_tiled(A, B_T -> C)   tiled multiply using BRAM for reuse
+ */
+void matmul(
+    float *A,
+    float *B,
+    float *B_T,
+    float *C,
+    int    N
+) {
+    #pragma HLS INTERFACE m_axi port=A   bundle=ACP offset=slave depth=MAX_N*MAX_N \
+        num_read_outstanding=16 max_read_burst_length=16
+    #pragma HLS INTERFACE m_axi port=B   bundle=ACP offset=slave depth=MAX_N*MAX_N \
+        num_read_outstanding=16 max_read_burst_length=16
+    #pragma HLS INTERFACE m_axi port=B_T bundle=BT   offset=slave depth=512*512 \
+	    num_read_outstanding=1  max_read_burst_length=16 \
+	    num_write_outstanding=1 max_write_burst_length=16
+    #pragma HLS INTERFACE m_axi port=C   bundle=HP0 offset=slave depth=MAX_N*MAX_N \
+        num_write_outstanding=16 max_write_burst_length=16
+    #pragma HLS INTERFACE s_axilite port=N
+    #pragma HLS INTERFACE s_axilite port=return
+
+    transpose(B, B_T, N);
+    matmul_tiled(A, B_T, C, N);
+}
