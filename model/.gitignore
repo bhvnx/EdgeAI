@@ -1,0 +1,3 @@
+# MNIST download (~50 MB) and training outputs
+data/
+out/*.pt

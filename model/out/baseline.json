@@ -1,0 +1,49 @@
+{
+  "layer_sizes": [
+    784,
+    128,
+    64,
+    10
+  ],
+  "float_test_accuracy": 0.9765,
+  "total_weights": 109184,
+  "total_biases": 202,
+  "total_macs_per_image": 109184,
+  "int8_weight_bytes": 109184,
+  "layers": [
+    {
+      "layer": "fc1",
+      "shape": [
+        128,
+        784
+      ],
+      "weights": 100352,
+      "biases": 128,
+      "macs": 100352
+    },
+    {
+      "layer": "fc2",
+      "shape": [
+        64,
+        128
+      ],
+      "weights": 8192,
+      "biases": 64,
+      "macs": 8192
+    },
+    {
+      "layer": "fc3",
+      "shape": [
+        10,
+        64
+      ],
+      "weights": 640,
+      "biases": 10,
+      "macs": 640
+    }
+  ],
+  "epochs": 10,
+  "lr": 0.001,
+  "batch_size": 128,
+  "seed": 0
+}

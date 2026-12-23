@@ -1,0 +1,67 @@
+{
+  "granularity": "tensor",
+  "float_test_accuracy": 0.9764999747276306,
+  "int8_test_accuracy": {
+    "tensor": 0.9764000177383423,
+    "channel": 0.9764000177383423
+  },
+  "agreement_with_float": {
+    "tensor": 0.9991000294685364,
+    "channel": 0.9994999766349792
+  },
+  "calibration": {
+    "images": 1000,
+    "percentile": 100.0,
+    "fc1_relu_max": 10.317008018493652,
+    "fc2_relu_max": 19.991018295288086
+  },
+  "activation_scales": [
+    0.00392156862745098,
+    0.04045885497448491,
+    0.07839615017760033
+  ],
+  "M_BITS": 15,
+  "layers": [
+    {
+      "layer": "fc1",
+      "acc_min": -670890,
+      "acc_max": 462347,
+      "acc_bits_needed": 21,
+      "bias_bits_needed": 14,
+      "saturated_at_255_pct": 0.00023437501113221515,
+      "zero_after_relu_pct": 44.056642055511475,
+      "m_range": [
+        19583,
+        19583
+      ],
+      "shift_range": [
+        25,
+        25
+      ]
+    },
+    {
+      "layer": "fc2",
+      "acc_min": -58642,
+      "acc_max": 84738,
+      "acc_bits_needed": 18,
+      "bias_bits_needed": 11,
+      "saturated_at_255_pct": 0.0009375000445288606,
+      "zero_after_relu_pct": 31.146249175071716,
+      "m_range": [
+        28031,
+        28031
+      ],
+      "shift_range": [
+        23,
+        23
+      ]
+    },
+    {
+      "layer": "fc3",
+      "acc_min": -110331,
+      "acc_max": 66285,
+      "acc_bits_needed": 18,
+      "bias_bits_needed": 9
+    }
+  ]
+}
