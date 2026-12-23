@@ -10,8 +10,16 @@ void matmul(float *A, float *B, float *B_T, float *C, int N);
 
 #define MAX_N 512
 
-int main() {
-    const int N = 32;   // keep small for fast simulation
+int main(int argc, char **argv) {
+    // N can be passed as argv[1] (default 32). Must be a multiple of
+    // FETCH_TILE (16) and <= MAX_N, otherwise the kernel has no edge handling.
+    int N = 32;
+    if (argc > 1) N = atoi(argv[1]);
+    if (N < 16 || N > MAX_N || (N % 16) != 0) {
+        printf("Invalid N=%d: must be a multiple of 16 in [16, %d]\n", N, MAX_N);
+        return 1;
+    }
+    printf("Running with N=%d\n", N);
 
     static float A[MAX_N*MAX_N], B[MAX_N*MAX_N], B_T[MAX_N*MAX_N],
                  C[MAX_N*MAX_N], C_ref[MAX_N*MAX_N];
