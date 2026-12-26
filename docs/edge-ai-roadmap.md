@@ -2,7 +2,7 @@
 
 Ten steps from a PyTorch MLP to int8 inference on the board. Train and quantize the MLP on the PC, turn its fully connected layers into an HLS kernel, then have the ARM cores feed the FPGA fabric through DDR.
 
-> **You are here:** step 8. The Zybo Z7-20 bitstream and `vivado/out/mlp_zybo.xsa` are built and meet timing at 100 MHz. Next, write a bare-metal Vitis app that sends test images to the kernel and checks the digits.
+> **You are here:** step 9. The MLP runs on the Zybo Z7-20 and matches the integer model bit for bit (all 10 test images, run 2 ways). Next, rerun with the timer fix to get real timings, then optimize.
 
 ## How the data flows
 
@@ -169,17 +169,19 @@ vivado -mode batch -source vivado/build_mlp_zybo.tcl
 
 ## System (steps 8–10): on the board
 
-### 8. Write the software on the ARM cores ⬅ you are here
+### 8. Write the software on the ARM cores
 The ARM cores (PS) send an image, start the kernel and read the predicted digit.
 - [x] Choose a bare-metal Vitis app or Linux with PYNQ
 - [x] Copy one 784-byte test image into DDR (the weights are already inside the kernel)
 - [x] Start the kernel through its control registers and wait for done
 - [x] Flush and invalidate the cache around DDR buffers
-- [ ] Compare the predicted digit and scores with the reference outputs (written; run it on the board)
+- [x] Compare the predicted digit and scores with the reference outputs
 
 **Done when:** the board classifies a test digit correctly.
 
-**Status:** bare-metal app written and built, not yet run on the board.
+**Result (board run, 2026-12-26):** PASS. On the Zybo Z7-20, all 10 test images give the expected digit and exactly the expected scores, both as one batch of 10 and as one image per kernel start. The ARM reference matches too. So the cache flush/invalidate and the HP0 path to DDR work.
+
+The timings in that run all read 0 µs: the ARM global timer was never started, because the JTAG flow skips the FSBL that normally starts it. The app now starts the timer itself (`start_global_timer()` in `main.cpp`) and warns if it still isn't counting. It's rebuilt but not yet rerun on the board.
 - [sw/mlp_app_src/main.cpp](../sw/mlp_app_src/main.cpp) does three things:
   - runs the 10 test images on the ARM with the C++ reference (the CPU baseline)
   - runs them on the FPGA kernel, all 10 in one start and then one per start
@@ -187,9 +189,9 @@ The ARM cores (PS) send an image, start the kernel and read the predicted digit.
 - The app uses the HLS-generated `XMlp` driver (`XMlp_Initialize` with base address 0x4000_0000). It flushes the image buffer before each start and invalidates the result buffers after done.
 - Build: `vitis.bat -s sw/build_mlp_app.py` creates the standalone platform (`ps7_cortexa9_0`) from `vivado/out/mlp_zybo.xsa` and the app in `sw/ws/`, compiled at `-O2`. Output: `sw/ws/mlp_app/build/mlp_app.elf`.
 - Run: set JP5 to JTAG, connect USB, open a serial terminal at 115200 baud, then `xsdb sw/run_on_board.tcl`.
-- Timing uses `XTime_GetTime` from `xiltimer.h`. In this Vitis version it replaces the old `xtime_l.h`.
+- Timing uses `XTime_GetTime` from `xiltimer.h`. In this Vitis version it replaces the old `xtime_l.h`. On the Cortex-A9 it only reads the global timer (0xF8F00200, counting at CPU/2); it doesn't start it.
 
-### 9. Measure and optimize
+### 9. Measure and optimize ⬅ you are here
 The numbers show whether the FPGA is worth it and where to work next.
 - [ ] Measure latency per image and images per second
 - [ ] Run the C++ reference on the ARM cores as a baseline

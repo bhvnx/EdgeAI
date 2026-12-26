@@ -9,11 +9,10 @@ It takes about 15 minutes, most of it the one-time app build.
 - A **Digilent Zybo Z7-20** (the -20, not the -10) and a micro-USB cable.
 - A Windows PC with **AMD Vitis 2026.2** installed (it includes `xsdb`, used to load the board). Vivado is not needed: the hardware design is already built and in the repo.
 - A serial terminal: PuTTY, Tera Term, or the VS Code "Serial Monitor" extension.
-- This repo, on branch `mnist-mlp-pipeline`:
+- This repo (branch `main`). If you already have it, run `git pull` to get the latest version:
   ```
   git clone https://github.com/bhvnx/EdgeAI.git
   cd EdgeAI
-  git checkout mnist-mlp-pipeline
   ```
 
 ## 1. Build the app (once)
