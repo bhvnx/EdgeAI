@@ -18,6 +18,7 @@
 #include <cstring>
 
 #include "xil_cache.h"
+#include "xil_io.h"
 #include "xil_printf.h"
 #include "xmlp.h"
 #include "xparameters.h"
@@ -43,6 +44,20 @@ static uint8_t digits[ROUND_UP(N)] __attribute__((aligned(CACHE_LINE)));
 static XMlp mlp;
 
 static uint32_t to_us(XTime t) { return (uint32_t)((t * 1000000ULL) / COUNTS_PER_SECOND); }
+
+// The ARM global timer that XTime_GetTime reads (0xF8F00200, counting at CPU/2)
+// is normally started by the FSBL. When the app is loaded over JTAG after a
+// system reset there is no FSBL, so the timer stays off and every time reads 0.
+// Start it here if it isn't running (control register bit 0 = enable).
+#define GTIMER_CTRL (0xF8F00200 + 0x08)
+static bool start_global_timer() {
+    if (!(Xil_In32(GTIMER_CTRL) & 1)) Xil_Out32(GTIMER_CTRL, 1);
+    XTime a, b;
+    XTime_GetTime(&a);
+    for (volatile int i = 0; i < 1000; i++) {}
+    XTime_GetTime(&b);
+    return b > a;
+}
 
 // Start the kernel on `count` images starting at image `first`, wait for done.
 // Returns the time from start to done.
@@ -83,6 +98,8 @@ static int check_kernel_results() {
 
 int main() {
     printf("\r\n=== MNIST int8 MLP on Zybo Z7-20 ===\r\n");
+    if (!start_global_timer())
+        printf("WARNING: global timer is not counting; timings below will read 0\r\n");
 
 #ifdef SDT
     int st = XMlp_Initialize(&mlp, XPAR_MLP_0_BASEADDR);
